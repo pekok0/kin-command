@@ -1554,6 +1554,21 @@ body.carrying, body.carrying * { cursor: grabbing !important; user-select: none;
 .tk-own { display: flex; gap: 6px; flex: 1 1 100%; }
 .tk-own input { flex: 1; min-width: 0; min-height: 40px; padding: 0 10px; font: inherit; color: var(--ink); background: var(--slot-bg); border: 1px solid var(--rule); }
 .tk-own input:focus-visible { outline: 2px solid var(--fr); outline-offset: 1px; }
+/* 078 sprava roli: the role editor (tables of inputs, scroll sideways on a phone) */
+.re-form input, .re-form textarea, .re-form select, .re-doc select { min-height: 40px; padding: 0 8px; font: inherit; color: var(--ink); background: var(--slot-bg); border: 1px solid var(--rule); }
+.re-form textarea { width: 100%; padding: 8px; min-height: 5em; }
+.re-form input:focus-visible, .re-form textarea:focus-visible, .re-form select:focus-visible { outline: 2px solid var(--fr); outline-offset: 1px; }
+.re-f { display: grid; gap: 4px; margin: 0 0 12px; color: var(--ink-2); }
+.re-scroll { overflow-x: auto; }
+.re-t { border-collapse: collapse; min-width: 640px; }
+.re-t th { text-align: left; color: var(--ink-3); font-weight: 600; padding: 4px 8px 4px 0; }
+.re-t td { padding: 3px 6px 3px 0; }
+.re-t input { width: 100%; min-width: 9em; }
+.re-quick { display: grid; grid-template-columns: repeat(auto-fill, minmax(11em, 1fr)); gap: 8px; }
+.re-sum { color: var(--ink-2); }
+.re-doc { margin: 0 0 18px; }
+.re-docl { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 6px; }
+.re-docl .code { color: var(--gold); font-weight: 700; margin-right: 6px; }
 .tks-done > summary { list-style: none; cursor: pointer; }
 .tks-done > summary h2 { display: inline-flex; align-items: center; gap: 8px; }
 .tks-done[open] > summary .ico { transform: rotate(180deg); }
@@ -1728,6 +1743,7 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 <footer class="foot wrap"><p>Neoficiální klanová aplikace Kinetic Solutions. Znaky frakcí patří Bulkhead a Team17.</p></footer>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.2/dist/umd/supabase.js" integrity="sha384-Rj26LVGvoeRVR6+mwQmFfcR3QOBEwT+ZmuCWpuiqeTzJpCs0ER4ITAWGb4Hiy3Ok" crossorigin="anonymous"></script>
 <script src="config.js"></script>
+<script src="roles.js"></script>
 <script src="app.js"></script>
 <script src="battle.js"></script>
 </body>

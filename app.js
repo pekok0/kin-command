@@ -90,7 +90,7 @@ async function onAuth(session) {
   // the lobby's unlocks need them as well: the roster below loads before the 1 MB content, so it loads once more after it
   // (2026-11-07: they stayed null until some claim changed, no readiness chips and no shopping list)
   if (!was) loadContent(isRaid() ? "raid" : "hub")  // a guest returned above (055); RAID and a Host read only the row 'raid' (059, 077)
-    .then(() => { loadEvent(); return isRaid() || Promise.all([loadUnlocks().catch(e => { console.error(e); haveSet = null; }), loadTracker().catch(e => console.error(e))]); })
+    .then(async () => { await loadRoles().catch(e => console.error(e)); loadEvent(); return isRaid() || Promise.all([loadUnlocks().catch(e => { console.error(e); haveSet = null; }), loadTracker().catch(e => console.error(e))]); })  // 078: the roles over the built content first
     // history pages and loadout cards wait for the login to know what to load / which boxes to tick
     .then(() => { if (isRaid()) return; if (onHistRoute() || onCardRoute()) { const y = scrollY; render(); scrollTo(0, y); } autoSyncTracker(); },
       () => { state.error = "Obsah se nenačetl. Zkus stránku načíst znovu."; state.checking = false; renderWho(); render(); });
@@ -279,6 +279,10 @@ function subscribe() {
     .on("postgres_changes", { event: "*", schema: "public", table: "claims" }, () => loadEvent())
     .on("postgres_changes", { event: "*", schema: "public", table: "events" }, () => loadEvent())
     .on("postgres_changes", { event: "*", schema: "public", table: "rsvps" }, () => loadEvent())
+    // 078: a role another Velitel saved: the data at once, a new page only where loadouts are the page (Vybava, a role,
+    // Sprava roli); the lobby, Logistika and Palba keep what someone is typing and take it on their next change
+    .on("postgres_changes", { event: "*", schema: "public", table: "roles" }, () => loadRoles().then(rolesChanged, e => console.error(e)))
+    .on("postgres_changes", { event: "*", schema: "public", table: "doctrine_roles" }, () => loadRoles().then(rolesChanged, e => console.error(e)))
     .subscribe();
 }
 
@@ -2632,7 +2636,7 @@ const navPorada = () => !seesPorada() ? [] : [["porada", "Porada", state.porada 
 function renderNav(active) {
   navActive = active;
   document.getElementById("nav").innerHTML =
-    (isHost() ? [NAV[0], ...navLogi(), ...navFire()] : isGuest() || isRaid() ? [] : [...NAV, ...navLogi(), ...navFire(), ...navPorada(), ...navCmd()]).map(([k, l, n]) => `<a href="#/${k}"${active === k ? ' aria-current="page"' : ""}>${l}${n ? `<b class="nav-n">${n}</b>` : ""}</a>`).join("");  // 055: a guest has no menu (D47), 059 RAID neither
+    (isHost() ? [NAV[0], ...navLogi(), ...navFire()] : isGuest() || isRaid() ? [] : [...NAV, ...navLogi(), ...navFire(), ...navPorada(), ...navRoles(), ...navCmd()]).map(([k, l, n]) => `<a href="#/${k}"${active === k ? ' aria-current="page"' : ""}>${l}${n ? `<b class="nav-n">${n}</b>` : ""}</a>`).join("");  // 055: a guest has no menu (D47), 059 RAID neither
   navToCurrent();
 }
 
@@ -3807,6 +3811,11 @@ function render() {
   } else if (p[0] === "podezreli") {  // 056 (D52): the Commander only; RLS gives everyone else no rows anyway
     if (state.me && !state.me.is_commander) { location.replace("#/akce"); return; }
     html = viewPodezreli(); active = "podezreli"; title = "Podezřelí · KIN";
+  } else if (p[0] === "sprava-roli") {  // 078 (specs/sprava-roli): the command; the database refuses everyone else anyway
+    if (state.me && !managesRoles()) { location.replace("#/akce"); return; }
+    const pid = p[1] && p[1] !== "nova" ? decodeURIComponent(p[1]) : null;
+    html = p[1] ? viewRoleEdit(pid || "nova", p[2]) : viewRoles(); active = "sprava-roli"; title = "Správa rolí · KIN";
+    if (sb && state.me && pid && !(state.roleHist && state.roleHist.id === pid)) { state.roleHist = null; setTimeout(() => loadRoleHist(pid)); }
   } else if (p[0] === "porada") {  // 066 (specs/porada P1): the command and SL; RLS gives everyone else no rows anyway
     html = viewPorada(); active = "porada"; title = "Porada · KIN";
   } else if (p[0] === "moje-ukoly") {
@@ -3908,4 +3917,193 @@ document.addEventListener("input", e => {
   if (!e.target.matches(".msearch")) return;
   const v = fold(e.target.value.trim());
   document.querySelectorAll(".mgrid li").forEach(li => { li.hidden = !!v && !li.dataset.n.includes(v); });
+});
+
+// ---------- sprava roli (078, Petr 2026-12-11, hub/specs/sprava-roli): the command manages the roles and their loadouts ----------
+// The roles live in the database; roles.js prices them from the game catalog (D.items) like build.py, so a change shows
+// at once in Vybava, the lobby, the shopping list and Logistika. The built content is the fallback and keeps the ladders.
+const managesRoles = () => !!state.me && !isGuest() && !isRaid() && (!!state.me.is_officer || !!state.me.is_commander);
+const ROLE_GRPS = [["role", "Public Ops, SWARM a Builder's Dream"], ["lt", "Big Sweaty Hairy Balls"]];
+const ROLE_DOCS = [["cw", "Public Ops", "role"], ["builder", "Builder's Dream", "role"], ["lt", "Big Sweaty Hairy Balls", "lt"]];
+const ROLE_SLOTS = [["slot1", "[1] Hlavní zbraň", ["Primary"]], ["slot2", "[2] Pistole nebo druhá zbraň", ["Sidearm", "Secondary"]],
+  ["slot3", "[3] Gadget", ["Specialist"]], ["helmet", "Helma", ["Helmet"]], ["armor", "Armor", ["Armor"]], ["vest", "Vesta", ["Vest"]],
+  ["backpack", "Batoh", ["Backpack"]], ["traversal", "Padák", ["Traversal"]], ["sling", "Druhá puška na batohu", ["Secondary"]]];
+let ROLE_BASE = null;  // the built classes and doctrine roles, before the database's (ladders, spare magazines, fallback)
+
+async function loadRoles() {
+  if (!sb || !state.me || isGuest() || !D.doktrina) return;
+  if (!ROLE_BASE) ROLE_BASE = { classes: Object.fromEntries((D.squads || []).flatMap(q => q.classes.map(c => [c.id, c]))),
+    docs: Object.fromEntries(VYB_DOCS.filter(d => D.doktrina[d]).map(d => [d, D.doktrina[d].roles])) };
+  const [r, d] = await Promise.all([isRaid() ? { data: [], error: null } : sb.from("roles").select("id, grp, data, pos, deleted_at, updated_at").order("pos"),
+    sb.from("doctrine_roles").select("doctrine, kit, class, label, pos").order("pos")]);
+  if (r.error) throw r.error;
+  if (d.error) throw d.error;
+  state.roles = r.data; state.docRoles = d.data;
+  applyRoles();
+}
+function applyRoles() {
+  const live = (state.roles || []).filter(x => !x.deleted_at);
+  if (live.length && D.items && D.squads) {  // an empty table (before tools/seed_roles.py) keeps the built content
+    const by = {};
+    for (const x of live) {
+      let c;
+      try { c = KIN_ROLES.enrichRole(x.id, x.grp, x.data, D.items); } catch (e) { console.error(x.id, e); c = ROLE_BASE.classes[x.id]; if (!c) continue; }
+      const like = ROLE_BASE.classes[x.data.ladders_like || x.id];
+      c.ladders = like ? like.ladders : [];
+      const mags = x.data.mags || (ROLE_BASE.classes[x.id] || {}).mags;
+      if (mags) c.mags = mags;
+      (by[x.grp] = by[x.grp] || []).push(c);
+    }
+    for (const q of D.squads) q.classes = by[q.id] || [];
+  }
+  for (const doc of VYB_DOCS) {
+    const rows = (state.docRoles || []).filter(x => x.doctrine === doc);
+    if (rows.length && D.doktrina[doc]) D.doktrina[doc].roles = rows.map(x => ({ kit: x.kit, label: x.label, class: x.class, squad: doc === "lt" ? "lt" : "role" }));
+  }
+}
+const navRoles = () => managesRoles() ? [["sprava-roli", "Role"]] : [];
+async function loadRoleHist(id) {
+  const { data, error } = await sb.from("role_history").select("id, action, data, by, at").eq("role_id", id).order("id", { ascending: false }).limit(30);
+  if (error) { console.error(error); state.roleHist = false; return rerenderRoles(); }
+  const ids = [...new Set(data.map(x => x.by).filter(Boolean))];
+  const ms = ids.length ? await sb.from("members").select("user_id, name").in("user_id", ids) : { data: [] };
+  const name = Object.fromEntries((ms.data || []).map(m => [m.user_id, m.name]));
+  state.roleHist = { id, rows: data.map(x => ({ ...x, kdo: name[x.by] || (x.by ? "?" : "počáteční stav") })) };
+  rerenderRoles();
+}
+const rerenderRoles = () => { if (/^#\/sprava-roli/.test(location.hash)) { const y = scrollY; render(); scrollTo(0, y); } };
+const rolesChanged = () => { if (/^#\/(sprava-roli|vybava|squady|squad\/)/.test(location.hash)) { const y = scrollY; render(); scrollTo(0, y); } };
+const roleSlug = (name, grp) => { const s = name.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 34) || "role";
+  const base = (grp === "lt" ? "lt-" : "") + s, ids = new Set((state.roles || []).map(x => x.id));
+  let id = base, n = 2; while (ids.has(id)) id = `${base}-${n++}`; return id; };
+
+function viewRoles() {
+  if (!managesRoles()) return '<p class="note">Správa rolí je jen pro Velitele.</p>';
+  const head = `<header class="unit-head"><div><h1>Správa rolí</h1><p class="lede">Role a jejich loadouty pro celý klan. Uložená změna platí hned ve Výbavě, v lobby, v nákupu i v Logistice. Každá změna má historii a jde vrátit.</p></div></header>`;
+  if (state.roles === undefined) return head + '<p class="note">Načítám…</p>';
+  const live = state.roles.filter(x => !x.deleted_at), gone = state.roles.filter(x => x.deleted_at);
+  const docName = d => (ROLE_DOCS.find(x => x[0] === d) || [d, d])[1];
+  const where = id => (state.docRoles || []).filter(x => x.class === id).map(x => `${docName(x.doctrine)} (${x.kit})`).join(", ");
+  const row = x => `<li class="tk"><div class="tk-body"><p class="tk-text"><a href="#/sprava-roli/${esc(x.id)}"><b>${esc(x.data.name)}</b></a>${x.data.mapy ? ' <span class="ref">jen plány map</span>' : ""}</p><p class="tk-note">${esc(where(x.id) || "v žádné doktríně")}</p></div></li>`;
+  const grp = ([g, title]) => `<section class="block tks-sec" data-rgrp="${g}"><h2>${esc(title)} <span class="num">${live.filter(x => x.grp === g).length}</span></h2><ul class="tks">${live.filter(x => x.grp === g).map(row).join("")}</ul><p><a class="act" href="#/sprava-roli/nova/${g}">+ Nová role</a></p></section>`;
+  const doc = ([d, title, g]) => { const rows = (state.docRoles || []).filter(x => x.doctrine === d), taken = new Set(rows.map(x => x.class));
+    return `<div class="re-doc" data-rdoc="${d}"><h3>${esc(title)}</h3><ul class="re-docl">${rows.map(x => `<li><span class="code">${esc(x.kit)}</span> ${esc(x.label)} <button type="button" class="act" data-rdoc-del="${d}:${esc(x.kit)}" aria-label="Odebrat ${esc(x.label)} z doktríny ${esc(title)}">Odebrat</button></li>`).join("")}</ul>
+      <form class="tk-own" data-rdoc-add="${d}"><input name="kit" maxlength="2" required placeholder="Kód" aria-label="Kód v sestavě (dvě písmena)" style="flex:0 0 5em; text-transform: uppercase"><select name="cls" required aria-label="Role">${live.filter(x => x.grp === g && !taken.has(x.id)).map(x => `<option value="${esc(x.id)}">${esc(x.data.name)}</option>`).join("")}</select><button type="submit" class="act">Přidat do doktríny</button></form></div>`; };
+  return head + (state.roleErr ? `<p class="err" role="alert">${esc(state.roleErr)}</p>` : "") + ROLE_GRPS.map(grp).join("")
+    + `<section class="block tks-sec"><h2>Role v doktrínách</h2><p class="lede">Co nabízí „+ Přidat roli“ v sestavě akce. Kód je dvě velká písmena, v sestavě ho uvidíš v klíči místa. Roli ve výchozí sestavě doktríny ani roli v sestavě otevřené akce odebrat nejde.</p>${ROLE_DOCS.map(doc).join("")}</section>`
+    + (gone.length ? `<details class="block tks-sec tks-done"><summary><h2>Smazané <span class="num">${gone.length}</span>${arrow()}</h2></summary><ul class="tks">${gone.map(x => `<li class="tk"><div class="tk-body"><p class="tk-text"><a href="#/sprava-roli/${esc(x.id)}">${esc(x.data.name)}</a></p><p class="tk-note">Obnovíš ji v historii role.</p></div></li>`).join("")}</ul></details>` : "");
+}
+
+const roleInp = (name, val, list, label, extra = "") => `<input name="${name}" value="${esc(val ?? "")}"${list ? ` list="it-${list}"` : ""} aria-label="${esc(label)}" autocomplete="off"${extra}>`;
+const roleSrow = (g = {}) => `<tr data-srow><td>${roleInp("s.item", g.item, "storage", "Předmět")}</td><td>${roleInp("s.ideal", g.ideal, "storage", "V ideálu")}</td>
+    <td>${roleInp("s.qty", g.qty, null, "Počet", ' inputmode="numeric" size="4" pattern="[0-9]{1,4}|\\?"')}</td><td>${roleInp("s.iqty", g.ideal_qty, null, "Počet v ideálu", ' inputmode="numeric" size="4" pattern="[0-9]{1,4}"')}</td>
+    <td><input type="hidden" name="s.std" value="${esc(g.std || "")}"><input type="hidden" name="s.note" value="${esc(g.note || "")}"><button type="button" class="act" data-srow-del aria-label="Odebrat řádek">✕</button></td></tr>`;
+function roleDatalists() {
+  const items = D.items || {}, names = Object.keys(items);
+  return ROLE_SLOTS.map(([k, , fit]) => `<datalist id="it-${k}">${names.filter(n => items[n].slots.some(s => fit.includes(s))).map(n => `<option value="${esc(n)}">`).join("")}</datalist>`).join("")
+    + `<datalist id="it-storage">${names.filter(n => items[n].file !== "vehicles").map(n => `<option value="${esc(n)}">`).join("")}</datalist>`;
+}
+function viewRoleEdit(id, grpNew) {
+  if (!managesRoles()) return '<p class="note">Správa rolí je jen pro Velitele.</p>';
+  if (state.roles === undefined || !D.items) return '<p class="note">Načítám…</p>';
+  const isNew = id === "nova", x = isNew ? { id: null, grp: ROLE_GRPS.some(g => g[0] === grpNew) ? grpNew : "role", data: { name: "", job: "" } } : state.roles.find(r => r.id === id);
+  if (!x) return '<p class="note">Taková role není. <a href="#/sprava-roli">Zpět na role</a></p>';
+  const r = x.data, same = state.roles.filter(y => y.grp === x.grp && !y.deleted_at && y.id !== x.id), inp = roleInp;
+  const slot = ([k, label]) => { const g = r[k] || {};
+    return `<tr><th scope="row">${esc(label)}</th><td>${inp(`${k}.item`, g.item, k, `${label}: minimum`)}</td><td>${inp(`${k}.std`, g.std, k, `${label}: standard`)}</td><td>${inp(`${k}.ideal`, g.ideal, k, `${label}: ideál`)}</td></tr>`; };
+  const quick = [...(r.quick || []), "", "", "", "", "", "", ""].slice(0, 7);
+  const carried = [...new Set([...ROLE_SLOTS.map(([k]) => r[k]).filter(Boolean), ...(r.storage || [])].flatMap(g => [g.item, g.ideal]).filter(Boolean))];
+  const hist = state.roleHist && state.roleHist.id === x.id ? state.roleHist.rows : null;
+  const ACT = { create: "založil", update: "upravil", delete: "smazal", restore: "vrátil" };
+  return `<p class="crumb"><a href="#/sprava-roli">Správa rolí</a> / ${isNew ? "Nová role" : esc(r.name)}</p>
+    <header class="unit-head"><div><h1>${isNew ? "Nová role" : esc(r.name)}</h1><p class="lede">${esc((ROLE_GRPS.find(g => g[0] === x.grp) || [])[1] || "")}${x.deleted_at ? " · <b>smazaná</b>, vrátíš ji v historii níž" : ""}</p></div></header>
+    ${state.roleErr ? `<p class="err" role="alert">${esc(state.roleErr)}</p>` : ""}${roleDatalists()}
+    <form class="re-form" data-role-form="${esc(x.id || "")}" data-role-grp="${esc(x.grp)}">
+      <section class="block"><h2>Role</h2>
+        <label class="re-f">Název ${inp("name", r.name, null, "Název", ' maxlength="40" required')}</label>
+        <label class="re-f">Popis (co role dělá)<textarea name="job" maxlength="600" rows="3">${esc(r.job || "")}</textarea></label>
+        <label class="att"><input type="checkbox" name="mapy"${r.mapy ? " checked" : ""}> Jen pro plány map (ve Výbavě se neukazuje)</label></section>
+      <section class="block"><h2>Zbraně a vybavení</h2><p class="lede">Minimum hned po wipu, standard mezi tím, ideál jako cíl. Píšeš název přesně jako ve hře, nabídka napoví.</p>
+        <div class="re-scroll"><table class="re-t"><thead><tr><th></th><th>Minimum</th><th>Standard</th><th>Ideál</th></tr></thead><tbody>${ROLE_SLOTS.map(slot).join("")}</tbody></table></div></section>
+      <section class="block"><h2>Batoh</h2><div class="re-scroll"><table class="re-t"><thead><tr><th>Předmět</th><th>V ideálu jiný</th><th>Počet</th><th>Počet v ideálu</th><th></th></tr></thead>
+        <tbody data-srows>${(r.storage || []).map(roleSrow).join("")}</tbody></table></div><button type="button" class="act" data-srow-add>+ Řádek</button></section>
+      <section class="block"><h2>Rychlé sloty (klávesy 4 až 0)</h2><datalist id="it-quick">${carried.map(n => `<option value="${esc(n)}">`).join("")}</datalist>
+        <div class="re-quick">${quick.map((q, i) => `<label class="re-f">${i + 4 > 9 ? 0 : i + 4} ${inp("quick", q, "quick", `Rychlý slot ${i + 4 > 9 ? 0 : i + 4}`)}</label>`).join("")}</div></section>
+      <section class="block"><h2>Další</h2>
+        <label class="re-f">Náhradní zásobníky ${inp("mags", r.mags ? r.mags.qty : "", null, "Náhradní zásobníky", ' inputmode="numeric" size="3" pattern="[0-9]{1,2}"')}</label>
+        <label class="re-f">Žebříček odemykání jako role <select name="like">${isNew ? "" : `<option value="">${esc(r.name)} (vlastní)</option>`}${same.map(y => `<option value="${esc(y.id)}"${r.ladders_like === y.id ? " selected" : ""}>${esc(y.data.name)}</option>`).join("")}</select></label></section>
+      <p class="re-sum" data-role-sum aria-live="polite">${roleSum(r, x.grp)}</p>
+      <p><button type="submit" class="act">Uložit</button> <a class="act" href="#/sprava-roli">Zpět</a>${!isNew && !x.deleted_at ? ` <button type="button" class="act" data-role-del="${esc(x.id)}">${state.roleDel === x.id ? "Opravdu smazat? Klikni znovu" : "Smazat roli"}</button>` : ""}</p>
+    </form>
+    ${isNew ? "" : `<section class="block tks-sec"><h2>Historie</h2>${hist === null ? '<p class="note">Načítám…</p>' : !hist || !hist.length ? '<p class="note">Bez historie.</p>'
+      : `<ul class="tks">${hist.map(h => `<li class="tk"><div class="tk-meta"><span>${esc(h.kdo)} ${ACT[h.action] || h.action}</span><time datetime="${esc(h.at)}">${esc(fmtWhen(h.at))}</time></div><div class="tk-body"><p class="tk-text">${esc(h.data.name)}</p></div><div class="tk-act"><button type="button" class="act" data-role-restore="${h.id}">Vrátit tuhle verzi</button></div></li>`).join("")}</ul>`}</section>`}`;
+}
+function roleSum(raw, grp) {
+  try {
+    const c = KIN_ROLES.enrichRole("x", grp, raw, D.items || {}), k = c.kit;
+    return `Nákup: minimum <b>${k.min.toLocaleString("cs-CZ")} $</b>, ideál <b>${k.ideal.toLocaleString("cs-CZ")} $</b> · váha ${k.weight_min.toLocaleString("cs-CZ")} / ${k.weight_ideal.toLocaleString("cs-CZ")} kg`;
+  } catch { return "Některý předmět není ve hře, oprav název."; }
+}
+function roleFromForm(f, old = {}) {
+  const v = n => (f.elements[n] ? String(f.elements[n].value).trim() : "");
+  const num = s => s === "?" ? "?" : Number(s);
+  const raw = { name: v("name"), job: v("job") };
+  for (const k of ["status", "screenshot"]) if (old[k] !== undefined) raw[k] = old[k];
+  if (f.elements.mapy && f.elements.mapy.checked) raw.mapy = true;
+  for (const [k] of ROLE_SLOTS) {
+    const g = {};
+    for (const p of ["item", "std", "ideal"]) if (v(`${k}.${p}`)) g[p] = v(`${k}.${p}`);
+    if (!Object.keys(g).length) continue;
+    for (const p of ["qty", "ideal_qty", "note"]) if (old[k] && old[k][p] !== undefined) g[p] = old[k][p];  // not in the form: kept
+    raw[k] = g;
+  }
+  const storage = [...f.querySelectorAll("[data-srow]")].map(tr => { const e = n => tr.querySelector(`[name="s.${n}"]`).value.trim(), g = {};
+    if (e("item")) g.item = e("item");
+    if (e("std")) g.std = e("std");
+    if (e("ideal")) g.ideal = e("ideal");
+    if (e("qty")) g.qty = num(e("qty"));
+    if (e("iqty")) g.ideal_qty = num(e("iqty"));
+    if (e("note")) g.note = e("note");
+    return g; }).filter(g => g.item || g.ideal);
+  if (storage.length) raw.storage = storage;
+  const quick = [...f.querySelectorAll('[name="quick"]')].map(i => i.value.trim()).filter(Boolean);
+  if (quick.length) raw.quick = quick;
+  if (v("mags") !== "") raw.mags = { ...(old.mags || {}), qty: Number(v("mags")) };
+  if (v("like")) raw.ladders_like = v("like");
+  return raw;
+}
+async function roleCall(fn, args, back) {
+  state.roleErr = null;
+  const { error } = await sb.rpc(fn, args);
+  if (error) { console.error(error); state.roleErr = error.message || "Nepodařilo se uložit, zkus to znovu."; }
+  await loadRoles().catch(e => console.error(e));
+  if (!error && back) { if (location.hash !== back) { location.hash = back; return; } }
+  rerenderRoles();
+}
+document.addEventListener("submit", e => {
+  const f = e.target.closest("form[data-role-form], form[data-rdoc-add]");
+  if (!f) return;
+  e.preventDefault();
+  if (f.dataset.rdocAdd) return roleCall("doctrine_role_add", { p_doctrine: f.dataset.rdocAdd, p_kit: f.elements.kit.value.trim().toUpperCase(), p_class: f.elements.cls.value });
+  const id = f.dataset.roleForm, old = id ? (state.roles.find(r => r.id === id) || {}).data : {}, raw = roleFromForm(f, old || {});
+  roleCall("role_save", { p_id: id || roleSlug(raw.name, f.dataset.roleGrp), p_grp: f.dataset.roleGrp, p_data: raw }, "#/sprava-roli");
+});
+document.addEventListener("click", e => {
+  const t = e.target.closest("[data-srow-add], [data-srow-del], [data-role-del], [data-role-restore], [data-rdoc-del]");
+  if (!t) return;
+  if (t.hasAttribute("data-srow-add")) { t.closest("form").querySelector("[data-srows]").insertAdjacentHTML("beforeend", roleSrow()); return; }
+  if (t.hasAttribute("data-srow-del")) { t.closest("tr").remove(); return; }
+  if (t.dataset.roleDel) {
+    if (state.roleDel !== t.dataset.roleDel) { state.roleDel = t.dataset.roleDel; return rerenderRoles(); }  // second click deletes
+    state.roleDel = null;
+    return roleCall("role_delete", { p_id: t.dataset.roleDel }, "#/sprava-roli");
+  }
+  if (t.dataset.roleRestore) return roleCall("role_restore", { p_history: Number(t.dataset.roleRestore) }).then(() => { const m = location.hash.match(/^#\/sprava-roli\/([^/]+)/); if (m) loadRoleHist(m[1]); });
+  if (t.dataset.rdocDel) { const [d, kit] = t.dataset.rdocDel.split(":"); return roleCall("doctrine_role_remove", { p_doctrine: d, p_kit: kit }); }
+});
+document.addEventListener("input", e => {  // the price and weight while typing
+  const f = e.target.closest("form[data-role-form]");
+  if (!f) return;
+  const sum = f.querySelector("[data-role-sum]"), old = (state.roles.find(r => r.id === f.dataset.roleForm) || {}).data || {};
+  if (sum) sum.innerHTML = roleSum(roleFromForm(f, old), f.dataset.roleGrp);
 });
