@@ -41,9 +41,14 @@ async function errText(e) {
 // a failed write shows one plain sentence; the raw database error goes to the console only
 const saveErr = e => { console.error(e); return "Nepodařilo se uložit, zkus to znovu."; };
 // 049 (Petr 2026-10-30, hub/specs/hoste-bct): a guest proposed for promotion sees only BCT and his own profile
-const isGuest = () => !!(state.me && state.me.guest);
+// 077 (Petr 2026-12-11, hub/specs/hoste-akce): a Host while an operation open to hosts is open plays it like RAID
+const isHost = () => !!(state.me && state.me.guest && state.me.host);
+const isGuest = () => !!(state.me && state.me.guest && !state.me.host);
 // 059 (Petr 2026-11-01, hub/specs/raid): RAID see only the operations and their lobby: no training, kit, doctrine, profile
-const isRaid = () => !!(state.me && state.me.is_raid);
+const isRaid = () => !!(state.me && (state.me.is_raid || state.me.host));
+
+// no kit check, shopping list or "Bez dat z Trackeru" for a RAID player or a Host in the lobby (059, 077)
+const noKit = c => !!(c.members && (c.members.is_raid || c.members.guest));
 
 async function onAuth(session) {
   // a queued event can carry a session that an earlier onAuth already signed out (Host refused): treat it as
@@ -74,12 +79,17 @@ async function onAuth(session) {
   if (error) throw error;
   if (!data) { state.error = "Nejsi ověřený člen KIN. Přihlas se znovu."; await sb.auth.signOut(); return; }
   state.me = data; state.error = null;
+  if (data.guest) {  // 077: RLS gives a guest only the operations open to hosts; any = he plays them (and reads the row 'raid')
+    const ho = await sb.from("events").select("id, open_to_hosts").eq("kind", "operace").eq("status", "open").eq("open_to_hosts", true);
+    if (ho.error) throw ho.error;
+    data.host = ho.data.some(e => e.open_to_hosts);
+  }
   // 055 (D47): a guest reads no content, unlocks or Tracker (RLS); the page only has to stop "checking" and show the BCT list
-  if (data.guest) { D.strategies = []; state.checking = false; renderWho(); loadEvent(); subscribe(); render(); return; }  // the empty plan list opens render() like the old row 'host' did
+  if (isGuest()) { D.strategies = []; state.checking = false; renderWho(); loadEvent(); subscribe(); render(); return; }  // the empty plan list opens render() like the old row 'host' did
   // unlocks need the seasons from the content, so they load after it (both at once = haveSet never set, Viktor UAT)
   // the lobby's unlocks need them as well: the roster below loads before the 1 MB content, so it loads once more after it
   // (2026-11-07: they stayed null until some claim changed, no readiness chips and no shopping list)
-  if (!was) loadContent(data.is_raid ? "raid" : "hub")  // a guest returned above (055); RAID reads only its row (059)
+  if (!was) loadContent(isRaid() ? "raid" : "hub")  // a guest returned above (055); RAID and a Host read only the row 'raid' (059, 077)
     .then(() => { loadEvent(); return isRaid() || Promise.all([loadUnlocks().catch(e => { console.error(e); haveSet = null; }), loadTracker().catch(e => console.error(e))]); })
     // history pages and loadout cards wait for the login to know what to load / which boxes to tick
     .then(() => { if (isRaid()) return; if (onHistRoute() || onCardRoute()) { const y = scrollY; render(); scrollTo(0, y); } autoSyncTracker(); },
@@ -133,7 +143,7 @@ async function loadEvent() {
     // ponytail: two small queries per open operation (a handful at most); one `in` query when there are many
     const ops = await Promise.all((op.data || []).map(async ev => {
       const [cl, rs] = await Promise.all([
-        sb.from("claims").select("slot_key, slot_label, user_id, lead, no_cash, members(name, avatar_url, discord_id, is_raid)").eq("event_id", ev.id),
+        sb.from("claims").select("slot_key, slot_label, user_id, lead, no_cash, members(name, avatar_url, discord_id, is_raid, guest)").eq("event_id", ev.id),
         sb.from("rsvps").select("user_id, status, draft, members(name, avatar_url, discord_id)").eq("event_id", ev.id),
       ]);
       if (cl.error) throw cl.error;
@@ -381,7 +391,7 @@ function slotRow(x, c, sq) {
     ? `<button type="button" class="kick" data-unclaim="${esc(x.key)}" aria-label="${mine ? "Odhlásit se z místa" : `Odhlásit ${esc(c.members.name)}`}" title="${mine ? "Odhlásit se z místa" : ""}">${cross()}</button>` : "";
   const drag = lift ? ` data-drag="${esc(c.user_id)}"` : sqd && !c && !locked && (cmd || !need) ? " data-free" : "";
   // Petr 2026-10-30: how the player's kit stands for the role of his place, a click opens it with his data
-  const rc = c && state.lobbyHave && !c.members?.is_raid && isSq(state.event) && slotClass(x);  // 059: no kit check for RAID
+  const rc = c && state.lobbyHave && !noKit(c) && isSq(state.event) && slotClass(x);  // 059/077: no kit check for RAID and a Host
   const chip = rc ? readyChip({ name: c.members.name, have: state.lobbyHave.get(c.user_id) || new Set(), trk: (state.lobbyTrk && state.lobbyTrk.get(c.user_id)) || null },
     rc[1], `${classHref(...rc)}?hrac=${encodeURIComponent(c.members.discord_id)}`) : "";
   return `<li data-key="${esc(x.key)}"${drag}${mine ? ' class="is-me"' : ""}><button type="button" class="rslot" ${act}><span class="lbl">${x.role ? `<span class="rid">${esc(x.role)}</span>` : ""}${esc(x.label)}</span>${who}</button>${chip}${moveto}${kick}</li>`;
@@ -572,7 +582,7 @@ function akceBody() {
   const s = plan, ev = state.me && state.event;
   if (!sb || !state.me) return viewRoster(s);
   if (isGuest()) return bctSection();  // a proposed guest: the BCT floor and nothing else (hoste-bct, bct-rolling R2)
-  if (isRaid() && !state.focusId) return opCards();  // 059: the operations, no training floors, no founding
+  if (isRaid() && !state.focusId) return opCards() + (isHost() ? bctSection() : "");  // 059: the operations, no founding; 077: a proposed Host keeps BCT (RLS)
   const nova = isRaid() ? "" : newPanel();
   // the overview: founding on top, every open operation and training, the history under it (viewAkce)
   if (!state.focusId) return nova + opCards() + bctSection() + trainingsSection();  // floors 1, 2, 4 (specs/bct-rolling R2)
@@ -671,7 +681,7 @@ function nakupList(s) {
   const rows = new Map(), bezDat = [];
   for (const c of state.claims) {
     const x = slots.get(c.slot_key), mine = have.get(c.user_id);
-    if (!x || c.members && c.members.is_raid) continue;  // 059
+    if (!x || noKit(c)) continue;  // 059, 077
     if (!mine && !c.no_cash) { bezDat.push(name(c)); continue; }
     for (const e of slotNeeds(x)) {
       if (!c.no_cash && (!e.unlock || mine.has(e.item))) continue;
@@ -691,7 +701,7 @@ function nakupGroups(s) {
   const name = c => (c.members && c.members.name) || "?";
   const can = (pool, item) => pool.filter(c => !c.no_cash && have.get(c.user_id)?.has(item)).map(name);
   return new Map(s.roster.map(g => {
-    const keys = new Set(g.slots.map(x => x.key)), people = state.claims.filter(c => keys.has(c.slot_key) && !(c.members && c.members.is_raid)), rows = new Map(), bezDat = [];
+    const keys = new Set(g.slots.map(x => x.key)), people = state.claims.filter(c => keys.has(c.slot_key) && !noKit(c)), rows = new Map(), bezDat = [];
     for (const c of people) {
       const mine = have.get(c.user_id);
       if (!mine && !c.no_cash) { bezDat.push(name(c)); continue; }
@@ -2622,7 +2632,7 @@ const navPorada = () => !seesPorada() ? [] : [["porada", "Porada", state.porada 
 function renderNav(active) {
   navActive = active;
   document.getElementById("nav").innerHTML =
-    (isGuest() || isRaid() ? [] : [...NAV, ...navLogi(), ...navFire(), ...navPorada(), ...navCmd()]).map(([k, l, n]) => `<a href="#/${k}"${active === k ? ' aria-current="page"' : ""}>${l}${n ? `<b class="nav-n">${n}</b>` : ""}</a>`).join("");  // 055: a guest has no menu (D47), 059 RAID neither
+    (isHost() ? [NAV[0], ...navLogi(), ...navFire()] : isGuest() || isRaid() ? [] : [...NAV, ...navLogi(), ...navFire(), ...navPorada(), ...navCmd()]).map(([k, l, n]) => `<a href="#/${k}"${active === k ? ' aria-current="page"' : ""}>${l}${n ? `<b class="nav-n">${n}</b>` : ""}</a>`).join("");  // 055: a guest has no menu (D47), 059 RAID neither
   navToCurrent();
 }
 
@@ -2630,7 +2640,7 @@ function viewAkce() {
   if (isGuest()) return `<header class="unit-head"><div><h1>Basic Combat Training</h1><p>Navrhli tě na Rekruta. Zapiš se na BCT a vydrž celé. Instruktor ti na konci potvrdí účast a War Room tě hned povýší na Rekruta: pak uvidíš celou aplikaci.</p></div></header>
     <section class="sestava" id="sestava">${akceBody()}</section>`;
   if (state.focusId) return `<p class="crumb"><a href="#/akce">Akce</a> / Operace</p><section class="sestava" id="sestava">${akceBody()}</section>`;
-  return `<header class="unit-head"><div><h1>Akce</h1></div></header>
+  return `<header class="unit-head"><div><h1>Akce</h1>${isHost() ? "<p>Jsi tu jako host: zapiš se do squadu akce otevřené hostům, Palba a logistika ti fungují taky. Výbava z Trackeru se ti nenačítá, to nevadí. Po skončení akce se War Room zase zavře.</p>" : ""}</div></header>
     <section class="sestava" id="sestava">${akceBody()}</section>
     ${isRaid() ? "" : histShell(sb && state.me ? '<p class="note">Načítám odehrané akce…</p>' : "")}`;
 }
@@ -3142,7 +3152,7 @@ const fireLabel = (list, k) => (list.find(([v]) => v === k) || [k, k])[1];
 // itself 6 h after the last write in it
 const FIRE_CAP = { caller: 35, gun: 10, logi: 4 };  // logi = the game's Logi heli (071); callers = 5 squads of 7 (073)
 const FIRE_QUIET_MS = 6 * 3600e3;
-const fireMember = () => !!state.me && !isGuest() && !isRaid();
+const fireMember = () => !!state.me && (isHost() || !isGuest() && !isRaid());  // 077: a Host in the window plays too
 const fireGame = id => state.fire.games.find(g => g.id === id) || null;
 const fireMine = id => state.me && state.fire.slots.find(s => s.game_id === id && s.user_id === state.me.user_id) || null;
 const fireRoleIn = id => (fireMine(id) || {}).role || null;
@@ -3745,7 +3755,7 @@ function render() {
   ltMode();
   if (p[0] === "historie") { location.replace("#/akce"); return; }  // links in Discord debrief threads
   if (isGuest() && !(p[0] === "akce" && !p[1])) { location.replace("#/akce"); return; }  // 055 (D47): a guest sees only the BCT list
-  if (isRaid() && p[0] !== "akce") { location.replace("#/akce"); return; }  // 059: RAID, the operations and their lobbies only
+  if (isRaid() && p[0] !== "akce" && !(isHost() && (p[0] === "logistika" || p[0] === "palba"))) { location.replace("#/akce"); return; }  // 059: RAID, the operations and their lobbies only; 077: a Host plays Logistika and Palba too
   let html, active = null, title = "KIN War Room";
   cur = null; trace = null; plan = null;
   if (p[0] !== "akce") { state.focusId = null; focusEvent(); }
