@@ -1565,6 +1565,12 @@ body.carrying, body.carrying * { cursor: grabbing !important; user-select: none;
 .re-t td { padding: 3px 6px 3px 0; }
 .re-t input { width: 100%; min-width: 9em; }
 .re-quick { display: grid; grid-template-columns: repeat(auto-fill, minmax(11em, 1fr)); gap: 8px; }
+.re-i { display: flex; align-items: center; gap: 6px; }
+.re-i .item.sm { flex: 0 0 auto; width: 54px; height: 36px; }
+.re-pick { position: absolute; z-index: 30; width: min(560px, calc(100vw - 16px)); max-height: 300px; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 4px; padding: 6px; background: var(--slot-bg); border: 1px solid var(--rule); box-shadow: 0 8px 24px rgb(0 0 0 / .45); }
+.re-pick[hidden] { display: none; }
+.re-pick button { display: grid; justify-items: center; gap: 2px; padding: 4px; font: inherit; font-size: .78rem; line-height: 1.15; color: var(--ink-2); background: none; border: 1px solid transparent; cursor: pointer; text-align: center; }
+.re-pick button:hover { border-color: var(--fr); color: var(--ink); }
 .re-sum { color: var(--ink-2); }
 .re-doc { margin: 0 0 18px; }
 .re-docl { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 6px; }

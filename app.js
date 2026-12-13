@@ -3148,7 +3148,7 @@ function fireSolve(gun, tgt) {
   return { az: (Math.round(Math.atan2(dx, dy) * 180 / Math.PI) % 360 + 360) % 360, m: Math.round(Math.hypot(dx, dy) * FIRE_UNIT_M) };
 }
 const fireReach = (weapon, m) => { const [lo, hi] = FIRE_RANGE[weapon]; return m > hi ? "far" : m < lo ? "near" : "ok"; };
-const FIRE_MAPS = [["ozeti", "Ozeti"], ["zestafona", "Zestafona"], ["bakurani", "Bakurani"]];
+const FIRE_MAPS = [["ozeti", "Ozeti"], ["zestafona", "Zestafona"], ["bakurani", "Bakurani"], ["sabatulo", "Sabatulo"]];  // Sabatulo 079 (Dreams 12. 12.)
 const FIRE_WEAPONS = [["mortar", "Mortar"], ["artillery", "Artilerie"]];
 const fireLabel = (list, k) => (list.find(([v]) => v === k) || [k, k])[1];
 // Palba v2 (Petr 2026-11-01 night, specs/palba, 065): no operation. Any clan member (no guest, no RAID) founds a game
@@ -3994,7 +3994,10 @@ function viewRoles() {
     + (gone.length ? `<details class="block tks-sec tks-done"><summary><h2>Smazané <span class="num">${gone.length}</span>${arrow()}</h2></summary><ul class="tks">${gone.map(x => `<li class="tk"><div class="tk-body"><p class="tk-text"><a href="#/sprava-roli/${esc(x.id)}">${esc(x.data.name)}</a></p><p class="tk-note">Obnovíš ji v historii role.</p></div></li>`).join("")}</ul></details>` : "");
 }
 
-const roleInp = (name, val, list, label, extra = "") => `<input name="${name}" value="${esc(val ?? "")}"${list ? ` list="it-${list}"` : ""} aria-label="${esc(label)}" autocomplete="off"${extra}>`;
+// an item field carries the item's picture (Wampali 2026-12-12: "obrazky u toho predelavani, srozumitelnejsi a rychlejsi")
+const rolePic = n => itemIcon(D.items && D.items[n] ? D.items[n].icon : null, "sm");
+const roleInp = (name, val, list, label, extra = "") => { const i = `<input name="${name}" value="${esc(val ?? "")}"${list ? ` list="it-${list}"` : ""} aria-label="${esc(label)}" autocomplete="off"${extra}>`;
+  return list ? `<span class="re-i">${rolePic(val)}${i}</span>` : i; };
 const roleSrow = (g = {}) => `<tr data-srow><td>${roleInp("s.item", g.item, "storage", "Předmět")}</td><td>${roleInp("s.ideal", g.ideal, "storage", "V ideálu")}</td>
     <td>${roleInp("s.qty", g.qty, null, "Počet", ' inputmode="numeric" size="4" pattern="[0-9]{1,4}|\\?"')}</td><td>${roleInp("s.iqty", g.ideal_qty, null, "Počet v ideálu", ' inputmode="numeric" size="4" pattern="[0-9]{1,4}"')}</td>
     <td><input type="hidden" name="s.std" value="${esc(g.std || "")}"><input type="hidden" name="s.note" value="${esc(g.note || "")}"><button type="button" class="act" data-srow-del aria-label="Odebrat řádek">✕</button></td></tr>`;
@@ -4106,4 +4109,32 @@ document.addEventListener("input", e => {  // the price and weight while typing
   if (!f) return;
   const sum = f.querySelector("[data-role-sum]"), old = (state.roles.find(r => r.id === f.dataset.roleForm) || {}).data || {};
   if (sum) sum.innerHTML = roleSum(roleFromForm(f, old), f.dataset.roleGrp);
+  const w = e.target.list && e.target.closest(".re-i");
+  if (w) { w.firstElementChild.outerHTML = rolePic(e.target.value.trim()); rolePick(e.target); }
+});
+// the picture picker under the focused item field: the field's own list filtered by what is typed, a click fills the name;
+// the datalist stays for the keyboard. ponytail: first 40 matches, a search box would come with a bigger catalog
+function rolePick(inp) {
+  let p = document.querySelector(".re-pick");
+  if (!p) { p = document.createElement("div"); p.className = "re-pick"; p.hidden = true; document.body.append(p); }
+  const words = inp.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const names = [...(inp.list ? inp.list.options : [])].map(o => o.value).filter(n => words.every(w => n.toLowerCase().includes(w))).slice(0, 40);
+  if (!names.length) { p.hidden = true; return; }
+  p.innerHTML = names.map(n => `<button type="button" tabindex="-1" data-pick="${esc(n)}">${rolePic(n)}<span>${esc(n)}</span></button>`).join("");
+  p.rolePickFor = inp; p.hidden = false;
+  const r = inp.getBoundingClientRect();
+  p.style.top = `${r.bottom + scrollY + 2}px`;
+  p.style.left = `${Math.max(8, Math.min(r.left + scrollX, scrollX + innerWidth - p.offsetWidth - 8))}px`;
+}
+const rolePickOff = () => { const p = document.querySelector(".re-pick"); if (p) p.hidden = true; };
+document.addEventListener("focusin", e => { if (e.target.matches(".re-form input[list]")) rolePick(e.target); else if (!e.target.closest(".re-pick")) rolePickOff(); });
+document.addEventListener("pointerdown", e => { if (e.target.closest(".re-pick")) e.preventDefault(); else if (!e.target.closest(".re-form input[list]")) rolePickOff(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") rolePickOff(); });
+addEventListener("hashchange", rolePickOff);  // the picker lives on <body>, the editor goes with the page
+document.addEventListener("click", e => {
+  const b = e.target.closest(".re-pick [data-pick]"), p = b && b.closest(".re-pick"), inp = p && p.rolePickFor;
+  if (!inp || !inp.isConnected) return;
+  inp.value = b.dataset.pick;
+  inp.dispatchEvent(new Event("input", { bubbles: true }));
+  rolePickOff();
 });
