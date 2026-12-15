@@ -430,18 +430,21 @@ const groupFilled = (g, by) => g.slots.filter(x => by[x.key]).length;
 const squadOf = k => k.split("-")[1];
 const leadOf = g => state.claims.find(c => c.lead && squadOf(c.slot_key) === g.id);
 
+// places in one role / in the whole squad, the same numbers as the database (080 roster_ok): SWARM up to 33, the whole team
+// (Dreams 2026-12-15, Petr 2026-12-16), the other doctrines as before
+const squadCap = d => d === "swarm" ? { role: 33, squad: 33 } : { role: 12, squad: 20 };
 // SWARM squad (specs/swarm-squady, akce-v2 A6): its roles with their places; SL is a badge on one of the people, named in
 // the head. The Commander adds and removes a role's places ("-" only the last and only while free), the last squad
 // when it is empty, and a new squad at the end
 function squadCard(g, by) {
   const cmd = leadsLobby(), n = g.slots.filter(x => by[x.key]).length, lead = leadOf(g), sq = { led: !!lead };
   const cw = vybDoc(state.event.doctrine);  // D33: the same editor for SWARM, Public Ops and Builder's Dream, only the roles on offer differ
-  const roles = squadRoles(state.event.doctrine);
+  const roles = squadRoles(state.event.doctrine), cap = squadCap(state.event.doctrine);
   const lines = roles.map(ro => {
     const xs = g.slots.filter(x => x.kit === ro.kit), c = xs.length, taken = c && by[xs[c - 1].key];
     if (!c) return "";
     const less = g.slots.length <= 1 ? "squad potřebuje aspoň 1 místo" : "";
-    const more = c >= 12 ? "nejvýš 12" : g.slots.length >= 20 ? "squad má nejvýš 20 míst" : "";
+    const more = c >= cap.role ? `nejvýš ${cap.role}` : g.slots.length >= cap.squad ? `squad má nejvýš ${cap.squad} míst` : "";
     const ctl = cmd ? `<span class="swctl">
       <button type="button" class="ib" data-role="${g.idx}:${ro.kit}:-1" aria-label="${esc(g.name)}: ubrat ${esc(ro.label)}${taken ? ` (vyhodí ${esc(taken.members.name)})` : ""}"${less ? ` disabled title="${esc(less)}"` : ""}>${minus()}</button>
       <b>${c}</b><button type="button" class="ib" data-role="${g.idx}:${ro.kit}:1" aria-label="${esc(g.name)}: přidat ${esc(ro.label)}"${more ? ` disabled title="${esc(more)}"` : ""}>${plus()}</button></span>` : `<b>${c}</b>`;
@@ -452,7 +455,7 @@ function squadCard(g, by) {
   const drop = cmd && live > 1 ? `<button type="button" class="${armed ? "act sqx armed" : "ib sqx"}" data-sqdrop="${g.idx}" aria-label="Zrušit ${esc(g.name)}${n ? ` (vyhodí ${n})` : ""}" title="Zrušit squad">${armed ? `Zrušit? vyhodí ${n}` : cross()}</button>` : "";
   const title = cmd ? `<input class="sqname" data-sqname="${g.idx}" value="${esc(g.name)}" maxlength="24" aria-label="Název squadu ${g.idx + 1}">` : `<b>${esc(g.name)}</b>`;
   const free = roles.filter(ro => !g.slots.some(x => x.kit === ro.kit));
-  const addRole = cmd && free.length && g.slots.length < 20 ? `<select class="addrole" data-addrole="${g.idx}" aria-label="${esc(g.name)}: přidat roli"><option value="">+ Přidat roli</option>${free.map(ro => `<option value="${esc(ro.kit)}" class="ro-${esc(ro.kit)}">${roleMark(ro.kit)}<span>${esc(ro.label)}</span></option>`).join("")}</select>` : "";
+  const addRole = cmd && free.length && g.slots.length < cap.squad ? `<select class="addrole" data-addrole="${g.idx}" aria-label="${esc(g.name)}: přidat roli"><option value="">+ Přidat roli</option>${free.map(ro => `<option value="${esc(ro.kit)}" class="ro-${esc(ro.kit)}">${roleMark(ro.kit)}<span>${esc(ro.label)}</span></option>`).join("")}</select>` : "";
   return `<div class="rg sqc${lockedCards().has(g.id) ? " lkd" : ""}"><div class="pg-head">${sym(g.symbol, "sm")}<div>${title}</div><span class="num">${n}/${g.max}</span>${lockBtn(g)}${drop}</div>
     ${slPlate(g, by, lead, n)}${lines}${addRole}${buyDetails(g)}</div>`;
 }
