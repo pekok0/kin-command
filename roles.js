@@ -60,15 +60,44 @@
       gear, quick: raw.quick || [], kit, ...(raw.mapy ? { mapy: true } : {}) };
   }
 
-  const gearOf = (x, k) => (x ? x.gear : []).filter(g => g.slot === k);
-  const gearKey = (x, k) => JSON.stringify(gearOf(x, k).map(g => ["item", "std", "ideal", "qty", "ideal_qty"].map(f => g[f] ?? null)));
-  const sameGear = (a, b, k) => gearKey(a, k) === gearKey(b, k);
+  const gearOf = (x, k) => x.gear.filter(g => g.slot === k);
+  // the same loadout is the same text: an ideal like the minimum, a standard like one of them and a count of 1 say nothing
+  const rowKey = g => { const ideal = g.ideal ?? g.item, qty = g.qty ?? 1;
+    return JSON.stringify([g.item, g.std === g.item || g.std === ideal ? null : g.std, ideal, qty, g.ideal_qty ?? qty]); };
+  // a built ladder as a row of the editor. ponytail: three columns, a longer ladder (the Medic's, the Swarmer's backpack)
+  // shows its first, middle and last step and keeps the others until somebody changes the row
+  const asRow = lad => {
+    const a = lad.steps[0], z = lad.steps.at(-1), n = st => lad.stacks && st.stack ? lad.stacks * st.stack : st.qty;
+    return { item: a.item, ...(lad.steps.length > 2 ? { std: lad.steps[(lad.steps.length - 1) >> 1].item } : {}), ...(z !== a ? { ideal: z.item } : {}),
+      ...(lad.slot === "storage" ? { qty: n(a) } : {}), ...(n(z) !== n(a) ? { ideal_qty: n(z) } : {}) };
+  };
+
+  // One truth for the editor and the page (Wampali 2026-12-15: "bere to predelane vybavy"): the roles came to the database
+  // from squady.toml, but the page draws them from the ladders of zebricky.toml, and the two differ. What is still as it
+  // came is read as the page draws it, so the command edits what it sees. like = the built class of the same id, mags =
+  // the spare magazines the page gives it; seeded = nobody saved the role yet (after that a slot says what was typed).
+  function asShown(raw, like, seeded, mags) {
+    if (!like) return raw;
+    const out = { ...raw }, lads = k => (like.ladders || []).filter(l => l.slot === k && l.steps.length), keys = gs => gs.map(rowKey).join();
+    for (const k of SLOTS) {
+      if (!seeded || keys(raw[k] ? [raw[k]] : []) !== keys(gearOf(like, k))) continue;
+      const [l] = lads(k);
+      if (l) out[k] = asRow(l); else delete out[k];
+    }
+    if (keys(raw.storage || []) === keys(gearOf(like, "storage"))) {
+      out.storage = lads("storage").map(asRow);
+      if (!out.mags && lads("slot1").length) out.mags = mags;
+    }
+    const carried = new Set([...SLOTS.map(k => out[k]).filter(Boolean), ...(out.storage || [])].flatMap(g => [g.item, g.ideal]));
+    if (out.quick) out.quick = out.quick.filter(n => carried.has(n));  // the page shows only those, the database refuses others
+    return out;
+  }
 
   // The ladders Vybava, the lobby and Logistika draw a role from (Dreams 2026-12-16: a weapon saved in Sprava roli never
-  // showed, the page kept the built ladders). A slot left as it was built keeps its ladder from zebricky.toml; a slot the
-  // command changed (the backpack's content as a whole) gets its steps from the role: minimum, standard, ideal. A thing
-  // only in the minimum or only in the ideal, or in another count there, is a step with `kit`: app.js myKit shows it by the
-  // weapon I carry. like = the built class whose ladders the role takes, known = item -> its built step.
+  // showed, the page kept the built ladders). A slot or a thing in the backpack left as the page draws it keeps its ladder
+  // from zebricky.toml; what the command changed gets its steps from the role: minimum, standard, ideal. A thing only in the
+  // minimum or only in the ideal, or in another count there, is a step with `kit`: app.js myKit shows it by the weapon I
+  // carry. like = the built class of the same id (a new role has none), known = item -> its built step.
   // ponytail: one kind of spare magazine per weapon (the first row that fits it)
   function roleLadders(c, like, items, known) {
     const base = like ? like.ladders || [] : [];
@@ -94,28 +123,41 @@
       return { slot, group, note: null, steps: st, klic, free: false, optional: false, ...(of ? { of } : {}),
         vaha: klic ? 8 : ["slot1", "slot2", "sling"].includes(slot) ? 4 : st.every(x => items[x.item].sub === "Medical") ? 1 : 2 };
     };
-    const out = SLOTS.flatMap(k => sameGear(c, like, k) ? base.filter(l => l.slot === k)
-      : gearOf(c, k).map(g => ladder(k, null, steps(k === "slot1" ? { ...g, qty: 1, ideal_qty: 1 } : g))));
-    if (sameGear(c, like, "storage")) return out.concat(base.filter(l => l.slot === "storage"));
+    const left = base.slice(), built = g => { const i = left.findIndex(l => l.slot === g.slot && l.steps.length && rowKey(asRow(l)) === rowKey(g));
+      return i < 0 ? null : left.splice(i, 1)[0]; };
+    const out = SLOTS.flatMap(k => { const gs = gearOf(c, k);
+      return gs.length ? gs.map(g => built(g) || ladder(k, null, steps(k === "slot1" ? { ...g, qty: 1, ideal_qty: 1 } : g)))
+        : base.filter(l => l.slot === k && l.free); });  // an empty weapon of a role the clan prescribes none
     // spare magazines go with the weapon they fit, rounds with its calibre
-    const bag = gearOf(c, "storage").map(steps), used = new Set();
+    const bag = gearOf(c, "storage").map(g => built(g) || steps(g)), used = new Set(bag.filter(b => !Array.isArray(b)));
     const guns = ["slot1", "slot2", "sling"].map(k => [k, out.findIndex(l => l.slot === k)]).filter(([, i]) => i >= 0);
     const fits = (gun, st) => (gun.mags || []).some(m => m.item === st.item);
     for (const [, i] of guns) {
-      const mine = bag.filter(b => b.some(st => out[i].steps.some(gun => fits(gun, st))));
+      const mine = bag.filter(b => !used.has(b) && b.some(st => out[i].steps.some(gun => fits(gun, st))));
       if (!mine.length) continue;
       mine.forEach(b => used.add(b));
       out[i] = { ...out[i], steps: out[i].steps.map(gun => { const st = mine.flat().find(x => fits(gun, x));
         return !gun.mags || !gun.mags.length ? gun : { ...gun, spare: st ? { item: st.item, qty: st.qty } : { qty: mine[0][0].qty } }; }) };
     }
     const takesRounds = (i, st) => out[i].steps.some(gun => (gun.ammo || []).some(a => items[a.item].sub === items[st.item].sub));
-    for (const b of bag.filter(b => !used.has(b))) {
+    for (const b of bag) {
+      if (!Array.isArray(b)) { out.push(b); continue; }
+      if (used.has(b)) continue;
       const n = b[0].item, at = (guns.find(([, i]) => b.some(st => takesRounds(i, st))) || [])[0];
       out.push(at ? ladder("storage", at === "slot2" ? "Munice pistole" : "Munice", b, at)
         : ladder("storage", (known[n] || {}).group || (items[n].sub === "Medical" ? "Lékárna" : "Ostatní"), b));
     }
+    // app.js turns the rounds of a ladder into my weapon's calibre, so two rows (5.45 for the AK74, 5.56 for the M4) would
+    // show the same rounds twice: `only` = the weapons of the slot a row is for; a weapon without its own row takes the first
+    const calibre = (gun, l) => (gun.ammo || []).some(a => l.steps.some(st => items[st.item].sub === items[a.item].sub));
+    for (const [k, i] of guns) {
+      const mine = out.filter(l => l.slot === "storage" && (l.of || (l.group === "Munice" ? "slot1" : null)) === k);
+      if (mine.length < 2) continue;
+      for (const l of mine) out[out.indexOf(l)] = { ...l, of: k, only: out[i].steps.filter(gun =>
+        calibre(gun, l) || (l === mine[0] && !mine.some(x => calibre(gun, x)))).map(gun => gun.item) };
+    }
     return out;
   }
 
-  globalThis.KIN_ROLES = { enrichRole, roleLadders, sameGear, SLOTS };
+  globalThis.KIN_ROLES = { enrichRole, roleLadders, asShown, SLOTS };
 })();

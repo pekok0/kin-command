@@ -1564,6 +1564,8 @@ body.carrying, body.carrying * { cursor: grabbing !important; user-select: none;
 .re-t th { text-align: left; color: var(--ink-3); font-weight: 600; padding: 4px 8px 4px 0; }
 .re-t td { padding: 3px 6px 3px 0; }
 .re-t input { width: 100%; min-width: 9em; }
+.re-quick input { width: 100%; min-width: 0; }
+.re-t [data-srow] input[list] { min-width: 17em; }  /* "M18 Smoke Grenade: White" whole, not "...: W" */
 .re-quick { display: grid; grid-template-columns: repeat(auto-fill, minmax(11em, 1fr)); gap: 8px; }
 .re-i { display: flex; align-items: center; gap: 6px; }
 .re-i .item.sm { flex: 0 0 auto; width: 54px; height: 36px; }

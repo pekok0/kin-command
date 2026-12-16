@@ -96,7 +96,7 @@ async function onAuth(session) {
       () => { state.error = "Obsah se nenačetl. Zkus stránku načíst znovu."; state.checking = false; renderWho(); render(); });
   renderWho(); loadEvent(); subscribe();
 }
-const onCardRoute = () => /^#\/(squad\/|s\/[^/]+\/role\/|doktrina\/swarm|vybava)/.test(location.hash);  // canvas: "mám" boxes (Viktor #004), Výbava: Tracker button
+const onCardRoute = () => /^#\/(squad\/|s\/[^/]+\/role\/|doktrina\/swarm|vybava|sprava-roli)/.test(location.hash);  // canvas: "mám" boxes (Viktor #004), Výbava: Tracker button, Správa rolí: waits for the roles
 const onHistRoute = () => HIST.includes(location.hash.replace(/^#\/?/, "").split(/[/?]/)[0]);
 
 function renderWho() {
@@ -1942,6 +1942,7 @@ function municeFor(lad, gun) {
     return a ? [{ ...st, ...a, qty: st.qty, cost: pieceCost(a, st.qty) }] : []; }) };
 }
 // the rounds of a ladder for the weapon they go to
+const forGun = at => lad => !lad.only || !at[lad.of] || lad.only.includes(at[lad.of].item);  // roles.js: rounds typed for each weapon
 const roundsFor = (lad, at) => lad.group === "Munice" || lad.of ? municeFor(lad, at[lad.of || "slot1"]) : lad;
 // a role the command changed (roles.js roleLadders): a step with `kit` is only in the role's minimum or only in its ideal;
 // I get the ideal ones once I carry its ideal weapon. Of two such backpacks mine goes last, the other serves until I have it
@@ -2040,7 +2041,7 @@ function myKit(c) {
     const mag = own || (g && g.mags && ordinaryMag(g.mags)), qty = g && g.spare ? g.spare.qty : mq.qty;
     if (mag && qty) store.push({ st: { ...mag, qty, cost: pieceCost(mag, qty) }, g: null, drop: g.spare ? undefined : mq.drop });
   }
-  for (const lad of lads.filter(l => l.slot === "storage").map(l => forKit(l, kit)).filter(l => l.steps.length)) {
+  for (const lad of lads.filter(l => l.slot === "storage").filter(forGun(at)).map(l => forKit(l, kit)).filter(l => l.steps.length)) {
     // rockets follow my launcher (RPG-7 93mm, MAAWS 84mm), rounds my primary (or the sling's with of: "sling"), `stacks`
     // in stacks of its calibre
     const rk = lad.fill && slots.slot3 && slots.slot3.st && slots.slot3.st.rockets && slots.slot3.st.rockets[0];
@@ -2354,7 +2355,7 @@ function ladderSection(c) {
   const lv = trk && trk.levels || null, k = myKit(c);
   return `<section class="block lads-sec"><h2>Co máš a co máš mít</h2>
     <p class="note">Co klan doporučuje, od startu po cíl (meta Season 2, rešerše 22. 10.; ceny a odemčení Season 3). ${asWho ? "<b>Má</b> = nejlepší, co má odemčené. <b>Odemkni</b> = level má, chybí koupit. <b>Další</b> = kam míří." : "<b>Tvůj</b> = nejlepší, co máš odemčené. <b>Odemkni</b> = level máš, chybí koupit. <b>Další</b> = kam míříš."}${lv || asWho ? "" : ` Propoj WARDOGS Tracker ve <a href="#/vybava">Výbavě</a> a uvidíš, co máš.`} Zdroj: A data nebo oficiální, B víc hráčů, C jeden zdroj; číslo = kolik zdrojů; velení = nastavil Velitel ve Správě rolí.</p>
-    <div class="lads">${c.ladders.map(lad => ladderBlock(roundsFor(lad, k.at), lv, k.kit) + (lad.slot === "slot1" ? doplnkyBlocks(lad) : "")).join("")}</div></section>`;
+    <div class="lads">${c.ladders.filter(forGun(k.at)).map(lad => ladderBlock(roundsFor(lad, k.at), lv, k.kit) + (lad.slot === "slot1" ? doplnkyBlocks(lad) : "")).join("")}</div></section>`;
 }
 // hub/specs/vybava-doplnky (Petr 2026-10-27): attachments of the weapons in the role's weapon ladder, main first, then
 // substitutes; mine = the first of that order I have unlocked
@@ -3767,6 +3768,8 @@ function render() {
     document.getElementById("nav").innerHTML = "";
     return;
   }
+  // a role somebody is typing (Správa rolí) stays: the Tracker sync or another Velitel's save would draw it empty again
+  if (state.me && [...document.querySelectorAll("form[data-typed]")].some(f => f.dataset.typed === location.hash)) return;
   const [h, qs = ""] = location.hash.replace(/^#/, "").split("?");
   const p = h.split("/").filter(Boolean);
   ltMode();
@@ -3947,11 +3950,13 @@ async function loadRoles() {
   if (!sb || !state.me || isGuest() || !D.doktrina) return;
   if (!ROLE_BASE) ROLE_BASE = { classes: Object.fromEntries((D.squads || []).flatMap(q => q.classes.map(c => [c.id, c]))),
     docs: Object.fromEntries(VYB_DOCS.filter(d => D.doktrina[d]).map(d => [d, D.doktrina[d].roles])) };
-  const [r, d] = await Promise.all([isRaid() ? { data: [], error: null } : sb.from("roles").select("id, grp, data, pos, deleted_at, updated_at").order("pos"),
+  const [r, d] = await Promise.all([isRaid() ? { data: [], error: null } : sb.from("roles").select("id, grp, data, pos, deleted_at, updated_at, updated_by").order("pos"),
     sb.from("doctrine_roles").select("doctrine, kit, class, label, pos").order("pos")]);
   if (r.error) throw r.error;
   if (d.error) throw d.error;
-  state.roles = r.data; state.docRoles = d.data;
+  state.roles = r.data.map(x => { const like = ROLE_BASE.classes[x.id];
+    return { ...x, data: KIN_ROLES.asShown(x.data, like, !x.updated_by, (like && like.mags) || { qty: MAGS }) }; });
+  state.docRoles = d.data;
   applyRoles();
 }
 function applyRoles() {
@@ -3960,14 +3965,12 @@ function applyRoles() {
     const by = {}, known = Object.fromEntries(Object.values(ROLE_BASE.classes).flatMap(c => (c.ladders || []).flatMap(l =>
       l.steps.map(st => [st.item, { group: l.group, why: st.why, source: st.source, n: st.n }]))));
     for (const x of live) {
-      let c;
-      try { c = KIN_ROLES.enrichRole(x.id, x.grp, x.data, D.items); } catch (e) { console.error(x.id, e); c = ROLE_BASE.classes[x.id]; if (!c) continue; }
-      const like = ROLE_BASE.classes[x.data.ladders_like || x.id];
-      c.ladders = KIN_ROLES.roleLadders(c, like, D.items, known);
-      // a changed backpack names its own magazines: no default ones on top
-      const mags = x.data.mags || (KIN_ROLES.sameGear(c, like, "storage") ? (ROLE_BASE.classes[x.id] || {}).mags : { qty: 0 });
-      if (mags) c.mags = mags;
-      (by[x.grp] = by[x.grp] || []).push(c);
+      let c = ROLE_BASE.classes[x.id];
+      try {
+        c = { ...KIN_ROLES.enrichRole(x.id, x.grp, x.data, D.items), mags: x.data.mags || { qty: 0 } };  // only what the role says, no default ones on top
+        c.ladders = KIN_ROLES.roleLadders(c, ROLE_BASE.classes[x.id], D.items, known);
+      } catch (e) { console.error(x.id, e); }  // an item the catalog lost: the built role
+      if (c) (by[x.grp] = by[x.grp] || []).push(c);
     }
     for (const q of D.squads) q.classes = by[q.id] || [];
   }
@@ -4005,7 +4008,7 @@ function viewRoles() {
     return `<div class="re-doc" data-rdoc="${d}"><h3>${esc(title)}</h3><ul class="re-docl">${rows.map(x => `<li><span class="code">${esc(x.kit)}</span> ${esc(x.label)} <button type="button" class="act" data-rdoc-del="${d}:${esc(x.kit)}" aria-label="Odebrat ${esc(x.label)} z doktríny ${esc(title)}">Odebrat</button></li>`).join("")}</ul>
       <form class="tk-own" data-rdoc-add="${d}"><input name="kit" maxlength="2" required placeholder="Kód" aria-label="Kód v sestavě (dvě písmena)" style="flex:0 0 5em; text-transform: uppercase"><select name="cls" required aria-label="Role">${live.filter(x => x.grp === g && !taken.has(x.id)).map(x => `<option value="${esc(x.id)}">${esc(x.data.name)}</option>`).join("")}</select><button type="submit" class="act">Přidat do doktríny</button></form></div>`; };
   return head + (state.roleErr ? `<p class="err" role="alert">${esc(state.roleErr)}</p>` : "") + ROLE_GRPS.map(grp).join("")
-    + `<section class="block tks-sec"><h2>Role v doktrínách</h2><p class="lede">Co nabízí „+ Přidat roli“ v sestavě akce. Kód je dvě velká písmena, v sestavě ho uvidíš v klíči místa. Roli ve výchozí sestavě doktríny ani roli v sestavě otevřené akce odebrat nejde.</p>${ROLE_DOCS.map(doc).join("")}</section>`
+    + `<section class="block tks-sec"><h2>Role v doktrínách</h2><p class="lede">Co nabízí „+ Přidat roli“ v sestavě akce. Novou roli tam najdeš, až ji tady přidáš do doktríny. Kód je dvě velká písmena, v sestavě ho uvidíš v klíči místa. Roli ve výchozí sestavě doktríny ani roli v sestavě otevřené akce odebrat nejde.</p>${ROLE_DOCS.map(doc).join("")}</section>`
     + (gone.length ? `<details class="block tks-sec tks-done"><summary><h2>Smazané <span class="num">${gone.length}</span>${arrow()}</h2></summary><ul class="tks">${gone.map(x => `<li class="tk"><div class="tk-body"><p class="tk-text"><a href="#/sprava-roli/${esc(x.id)}">${esc(x.data.name)}</a></p><p class="tk-note">Obnovíš ji v historii role.</p></div></li>`).join("")}</ul></details>` : "");
 }
 
@@ -4014,7 +4017,7 @@ const rolePic = n => itemIcon(D.items && D.items[n] ? D.items[n].icon : null, "s
 const roleInp = (name, val, list, label, extra = "") => { const i = `<input name="${name}" value="${esc(val ?? "")}"${list ? ` list="it-${list}"` : ""} aria-label="${esc(label)}" autocomplete="off"${extra}>`;
   return list ? `<span class="re-i">${rolePic(val)}${i}</span>` : i; };
 const roleSrow = (g = {}) => `<tr data-srow><td>${roleInp("s.item", g.item, "storage", "Předmět")}</td><td>${roleInp("s.ideal", g.ideal, "storage", "V ideálu")}</td>
-    <td>${roleInp("s.qty", g.qty, null, "Počet", ' inputmode="numeric" size="4" pattern="[0-9]{1,4}|\\?"')}</td><td>${roleInp("s.iqty", g.ideal_qty, null, "Počet v ideálu", ' inputmode="numeric" size="4" pattern="[0-9]{1,4}"')}</td>
+    <td>${roleInp("s.qty", g.qty, null, "Počet", ' placeholder="1" inputmode="numeric" size="4" pattern="[0-9]{1,4}|\\?"')}</td><td>${roleInp("s.iqty", g.ideal_qty, null, "Počet v ideálu", ' inputmode="numeric" size="4" pattern="[0-9]{1,4}"')}</td>
     <td><input type="hidden" name="s.std" value="${esc(g.std || "")}"><input type="hidden" name="s.note" value="${esc(g.note || "")}"><button type="button" class="act" data-srow-del aria-label="Odebrat řádek">✕</button></td></tr>`;
 function roleDatalists() {
   const items = D.items || {}, names = Object.keys(items);
@@ -4026,7 +4029,7 @@ function viewRoleEdit(id, grpNew) {
   if (state.roles === undefined || !D.items) return '<p class="note">Načítám…</p>';
   const isNew = id === "nova", x = isNew ? { id: null, grp: ROLE_GRPS.some(g => g[0] === grpNew) ? grpNew : "role", data: { name: "", job: "" } } : state.roles.find(r => r.id === id);
   if (!x) return '<p class="note">Taková role není. <a href="#/sprava-roli">Zpět na role</a></p>';
-  const r = x.data, same = state.roles.filter(y => y.grp === x.grp && !y.deleted_at && y.id !== x.id), inp = roleInp;
+  const r = x.data, inp = roleInp;
   const slot = ([k, label]) => { const g = r[k] || {};
     return `<tr><th scope="row">${esc(label)}</th><td>${inp(`${k}.item`, g.item, k, `${label}: minimum`)}</td><td>${inp(`${k}.std`, g.std, k, `${label}: standard`)}</td><td>${inp(`${k}.ideal`, g.ideal, k, `${label}: ideál`)}</td></tr>`; };
   const quick = [...(r.quick || []), "", "", "", "", "", "", ""].slice(0, 7);
@@ -4035,22 +4038,22 @@ function viewRoleEdit(id, grpNew) {
   const ACT = { create: "založil", update: "upravil", delete: "smazal", restore: "vrátil" };
   return `<p class="crumb"><a href="#/sprava-roli">Správa rolí</a> / ${isNew ? "Nová role" : esc(r.name)}</p>
     <header class="unit-head"><div><h1>${isNew ? "Nová role" : esc(r.name)}</h1><p class="lede">${esc((ROLE_GRPS.find(g => g[0] === x.grp) || [])[1] || "")}${x.deleted_at ? " · <b>smazaná</b>, vrátíš ji v historii níž" : ""}</p></div></header>
-    ${state.roleErr ? `<p class="err" role="alert">${esc(state.roleErr)}</p>` : ""}${roleDatalists()}
+    ${roleDatalists()}
     <form class="re-form" data-role-form="${esc(x.id || "")}" data-role-grp="${esc(x.grp)}">
       <section class="block"><h2>Role</h2>
         <label class="re-f">Název ${inp("name", r.name, null, "Název", ' maxlength="40" required')}</label>
         <label class="re-f">Popis (co role dělá)<textarea name="job" maxlength="600" rows="3">${esc(r.job || "")}</textarea></label>
         <label class="att"><input type="checkbox" name="mapy"${r.mapy ? " checked" : ""}> Jen pro plány map (ve Výbavě se neukazuje)</label></section>
-      <section class="block"><h2>Zbraně a vybavení</h2><p class="lede">Minimum hned po wipu, standard mezi tím, ideál jako cíl. Píšeš název přesně jako ve hře, nabídka napoví.</p>
+      <section class="block"><h2>Zbraně a vybavení</h2><p class="lede">Minimum hned po wipu, standard mezi tím, ideál jako cíl. Co necháš prázdné, to role nemá. Píšeš název přesně jako ve hře, nabídka napoví.</p>
         <div class="re-scroll"><table class="re-t"><thead><tr><th></th><th>Minimum</th><th>Standard</th><th>Ideál</th></tr></thead><tbody>${ROLE_SLOTS.map(slot).join("")}</tbody></table></div></section>
       <section class="block"><h2>Batoh</h2><div class="re-scroll"><table class="re-t"><thead><tr><th>Předmět</th><th>V ideálu jiný</th><th>Počet</th><th>Počet v ideálu</th><th></th></tr></thead>
         <tbody data-srows>${(r.storage || []).map(roleSrow).join("")}</tbody></table></div><button type="button" class="act" data-srow-add>+ Řádek</button></section>
       <section class="block"><h2>Rychlé sloty (klávesy 4 až 0)</h2><datalist id="it-quick">${carried.map(n => `<option value="${esc(n)}">`).join("")}</datalist>
         <div class="re-quick">${quick.map((q, i) => `<label class="re-f">${i + 4 > 9 ? 0 : i + 4} ${inp("quick", q, "quick", `Rychlý slot ${i + 4 > 9 ? 0 : i + 4}`)}</label>`).join("")}</div></section>
       <section class="block"><h2>Další</h2>
-        <label class="re-f">Náhradní zásobníky ${inp("mags", r.mags ? r.mags.qty : "", null, "Náhradní zásobníky", ' inputmode="numeric" size="3" pattern="[0-9]{1,2}"')}</label>
-        <label class="re-f">Žebříček odemykání jako role <select name="like">${isNew ? "" : `<option value="">${esc(r.name)} (vlastní)</option>`}${same.map(y => `<option value="${esc(y.id)}"${r.ladders_like === y.id ? " selected" : ""}>${esc(y.data.name)}</option>`).join("")}</select></label></section>
+        <label class="re-f">Náhradní zásobníky k hlavní zbrani (když je nemáš vypsané v batohu) ${inp("mags", r.mags ? r.mags.qty : "", null, "Náhradní zásobníky", ' inputmode="numeric" size="3" pattern="[0-9]{1,2}"')}</label></section>
       <p class="re-sum" data-role-sum aria-live="polite">${roleSum(r, x.grp)}</p>
+      <p class="err" role="alert">${esc(state.roleErr || "")}</p>
       <p><button type="submit" class="act">Uložit</button> <a class="act" href="#/sprava-roli">Zpět</a>${!isNew && !x.deleted_at ? ` <button type="button" class="act" data-role-del="${esc(x.id)}">${state.roleDel === x.id ? "Opravdu smazat? Klikni znovu" : "Smazat roli"}</button>` : ""}</p>
     </form>
     ${isNew ? "" : `<section class="block tks-sec"><h2>Historie</h2>${hist === null ? '<p class="note">Načítám…</p>' : !hist || !hist.length ? '<p class="note">Bez historie.</p>'
@@ -4087,13 +4090,15 @@ function roleFromForm(f, old = {}) {
   const quick = [...f.querySelectorAll('[name="quick"]')].map(i => i.value.trim()).filter(Boolean);
   if (quick.length) raw.quick = quick;
   if (v("mags") !== "") raw.mags = { ...(old.mags || {}), qty: Number(v("mags")) };
-  if (v("like")) raw.ladders_like = v("like");
   return raw;
 }
 async function roleCall(fn, args, back) {
   state.roleErr = null;
   const { error } = await sb.rpc(fn, args);
   if (error) { console.error(error); state.roleErr = error.message || "Nepodařilo se uložit, zkus to znovu."; }
+  const f = document.querySelector("form[data-role-form]");
+  if (error && f) { f.querySelector(".err").textContent = state.roleErr; return; }  // the typing stays, the reason is at the button
+  if (f) delete f.dataset.typed;
   await loadRoles().catch(e => console.error(e));
   if (!error && back) { if (location.hash !== back) { location.hash = back; return; } }
   rerenderRoles();
@@ -4110,9 +4115,9 @@ document.addEventListener("click", e => {
   const t = e.target.closest("[data-srow-add], [data-srow-del], [data-role-del], [data-role-restore], [data-rdoc-del]");
   if (!t) return;
   if (t.hasAttribute("data-srow-add")) { t.closest("form").querySelector("[data-srows]").insertAdjacentHTML("beforeend", roleSrow()); return; }
-  if (t.hasAttribute("data-srow-del")) { t.closest("tr").remove(); return; }
+  if (t.hasAttribute("data-srow-del")) { t.closest("form").dataset.typed = location.hash; t.closest("tr").remove(); return; }
   if (t.dataset.roleDel) {
-    if (state.roleDel !== t.dataset.roleDel) { state.roleDel = t.dataset.roleDel; return rerenderRoles(); }  // second click deletes
+    if (state.roleDel !== t.dataset.roleDel) { state.roleDel = t.dataset.roleDel; t.textContent = "Opravdu smazat? Klikni znovu"; return; }  // second click deletes
     state.roleDel = null;
     return roleCall("role_delete", { p_id: t.dataset.roleDel }, "#/sprava-roli");
   }
@@ -4122,6 +4127,7 @@ document.addEventListener("click", e => {
 document.addEventListener("input", e => {  // the price and weight while typing
   const f = e.target.closest("form[data-role-form]");
   if (!f) return;
+  f.dataset.typed = location.hash;
   const sum = f.querySelector("[data-role-sum]"), old = (state.roles.find(r => r.id === f.dataset.roleForm) || {}).data || {};
   if (sum) sum.innerHTML = roleSum(roleFromForm(f, old), f.dataset.roleGrp);
   const w = e.target.list && e.target.closest(".re-i");
