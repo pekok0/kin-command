@@ -1941,6 +1941,13 @@ function municeFor(lad, gun) {
   return { ...lad, steps: lad.steps.flatMap(st => { const a = gun.ammo.find(x => ammoType(x.item) === ammoType(st.item));
     return a ? [{ ...st, ...a, qty: st.qty, cost: pieceCost(a, st.qty) }] : []; }) };
 }
+// the rounds of a ladder for the weapon they go to
+const roundsFor = (lad, at) => lad.group === "Munice" || lad.of ? municeFor(lad, at[lad.of || "slot1"]) : lad;
+// a role the command changed (roles.js roleLadders): a step with `kit` is only in the role's minimum or only in its ideal;
+// I get the ideal ones once I carry its ideal weapon. Of two such backpacks mine goes last, the other serves until I have it
+const kitOf = w => w && w.st && w.i === w.lad.steps.length - 1 ? "ideal" : "min";
+const forKit = (lad, kit) => !lad.steps.some(st => st.kit) ? lad : { ...lad, steps: lad.slot === "backpack"
+  ? lad.steps.slice().sort((a, b) => (a.kit === kit) - (b.kit === kit)) : lad.steps.filter(st => !st.kit || st.kit === kit) };
 // how far my step is from the clan's goal (Petr 2026-10-22: the page must frown when I lack the role's best gear):
 // ok = the goal, mid = better than the start or a start that is enough (Petr 2026-10-30: white smoke, FMJ), low = the
 // start or nothing; optional and free slots are not judged
@@ -2021,21 +2028,24 @@ function weightHtml(k) {  // the class of the number shown: 16.96 reads "17,0 kg
 }
 function myKit(c) {
   const lads = c.ladders || [], entry = lad => { const i = mineIdx(lad); return { lad, st: lad.steps[i] || null, i, g: grade(lad, i), top: lad.steps.at(-1) }; };
-  const slots = Object.fromEntries(Object.keys(SLOT_LABEL).map(k => [k, (l => l && entry(l))(lads.find(l => l.slot === k))]));
+  const main = lads.find(l => l.slot === "slot1"), kit = kitOf(main && entry(main));
+  const slots = Object.fromEntries(Object.keys(SLOT_LABEL).map(k => [k, (l => l && entry(forKit(l, kit)))(lads.find(l => l.slot === k))]));
   // a second primary hangs on the backpack's sling (Combat Sniper, D38; [2] is a pistol): only with a sling backpack, then
   // its magazines and rounds come along like the primary's
   const slingOk = !!(slots.backpack && slots.backpack.st && slots.backpack.st.slings);
   const gun = slots.slot1 && slots.slot1.st, gun2 = slingOk && slots.sling ? slots.sling.st : null, store = [], mq = c.mags || { qty: MAGS };
-  for (const g of [gun, gun2]) {
-    const mag = g && g.mags && ordinaryMag(g.mags);
-    if (mag && mq.qty) store.push({ st: { ...mag, qty: mq.qty, cost: pieceCost(mag, mq.qty) }, g: null, drop: mq.drop });
+  const pistol = slots.slot2 && slots.slot2.st, at = { slot1: gun, slot2: pistol, sling: gun2 };
+  for (const g of [gun, gun2, pistol && pistol.spare ? pistol : null]) {  // spare = the magazine the changed role names for it
+    const own = g && g.spare && g.mags.find(m => m.item === g.spare.item && (!m.unlock || owned(m.item)));
+    const mag = own || (g && g.mags && ordinaryMag(g.mags)), qty = g && g.spare ? g.spare.qty : mq.qty;
+    if (mag && qty) store.push({ st: { ...mag, qty, cost: pieceCost(mag, qty) }, g: null, drop: g.spare ? undefined : mq.drop });
   }
-  for (const lad of lads.filter(l => l.slot === "storage")) {
+  for (const lad of lads.filter(l => l.slot === "storage").map(l => forKit(l, kit)).filter(l => l.steps.length)) {
     // rockets follow my launcher (RPG-7 93mm, MAAWS 84mm), rounds my primary (or the sling's with of: "sling"), `stacks`
     // in stacks of its calibre
     const rk = lad.fill && slots.slot3 && slots.slot3.st && slots.slot3.st.rockets && slots.slot3.st.rockets[0];
-    const e = lad.fill ? { lad, st: rk ? { ...rk, qty: lad.min } : null, g: null } : lad.of === "sling" && !gun2 ? { lad, st: null, g: null }
-      : entry(lad.of === "sling" ? municeFor(lad, gun2) : lad.group === "Munice" ? municeFor(lad, gun) : lad);
+    const e = lad.fill ? { lad, st: rk ? { ...rk, qty: lad.min } : null, g: null } : ["sling", "slot2"].includes(lad.of) && !at[lad.of] ? { lad, st: null, g: null }
+      : entry(roundsFor(lad, at));
     if (lad.stacks && e.st && e.st.stack) e.st = { ...e.st, qty: lad.stacks * e.st.stack };
     store.push({ ...e, drop: lad.drop, fill: lad.fill, min: lad.min });
   }
@@ -2059,7 +2069,7 @@ function myKit(c) {
   const judged = !!(trk && trk.status === "ok");
   // pool = also what I have nothing of yet: the logi heli buys it for me (Logistika)
   return { slots, slingOk, store: store.filter(e => e.st), pool: store, grid, judged, graded: judged ? all.filter(e => e.g) : [],
-    names: new Set(have.map(e => e.st.item)), cost: have.reduce((a, e) => a + (e.st.cost || 0), 0) + attCost(gun) + attCost(gun2),
+    kit, at, names: new Set(have.map(e => e.st.item)), cost: have.reduce((a, e) => a + (e.st.cost || 0), 0) + attCost(gun) + attCost(gun2),
     kg: [...pieces, ...inGun].reduce((a, st) => a + (st.kg || 0) * (st.qty || 1), 0),
     noKg: [...new Set(pieces.concat(inGun).filter(st => st.kg == null).map(st => st.item))], kgFree: Object.values(slots).some(e => e && e.lad.free) };
 }
@@ -2327,24 +2337,24 @@ function viewSquadPage(q) {
 const SRC = { A: "A", B: "B", C: "C", ODVOZENO: "odvozeno" };
 // mine = the best step I really unlocked (or that needs no unlock); "Odemkni" = my level is there, the purchase is not;
 // "Další" = the first step my level does not reach yet
-function ladderBlock(lad, lv) {
+function ladderBlock(lad, lv, kit) {
   if (lad.free) return `<div class="lad free"><div class="lad-h"><span class="sl">${SLOT_LABEL[lad.slot]}</span></div><p class="fr-n">Libovolná zbraň: klan ji pro tuhle roli nepředepisuje.</p>${lad.note ? `<p class="note">${esc(lad.note)}</p>` : ""}</div>`;
-  const have = lad.steps.map(st => !st.unlock || !!(haveSet && haveSet.has(st.item)));
+  const got = lad.steps.map(st => !st.unlock || owned(st.item)), have = lad.steps.map((st, i) => got[i] && (!st.kit || st.kit === kit));
   const reach = lad.steps.map(st => !st.unlock || unlockReached(st.unlock, lv));
   const mine = have.lastIndexOf(true), next = reach.indexOf(false, mine + 1);
-  const nu = next >= 0 && lad.steps[next].unlock, g = trk && trk.status === "ok" && grade(lad, mine);
+  const nu = next >= 0 && lad.steps[next].unlock, mineLad = forKit(lad, kit), g = trk && trk.status === "ok" && grade(mineLad, mineIdx(mineLad));
   return `<div class="lad${g ? " g-" + g : ""}"><div class="lad-h"><span class="sl">${lad.group ? esc(lad.group) : SLOT_LABEL[lad.slot]}</span>${nu ? `<span class="lad-next">Další: od ${unlockText(nu)}</span>` : ""}</div>
-    <ol class="lad-steps">${lad.steps.map((st, i) => { const can = i > mine && reach[i] && !have[i];
+    <ol class="lad-steps">${lad.steps.map((st, i) => { const can = i > mine && reach[i] && !got[i];
       return `<li class="st${i === mine ? " mine" : ""}${can ? " can" : ""}${i === next ? " next" : ""}${i > mine && !reach[i] ? " locked" : ""}">
-      ${itemIcon(st.icon)}<span class="st-n">${esc(st.item)}</span><span class="st-u">${st.unlock ? `${unlockText(st.unlock)} · ${usd(st.unlock.cash)}` : "hned"}</span>
-      <span class="st-src" title="Síla zdroje · počet zdrojů">${SRC[st.source]} · ${st.n}</span>${i === mine ? `<span class="st-tag">${asWho ? "Má" : "Tvůj"}</span>` : can ? `<span class="st-tag can" title="Máš level, chybí odemknout za ${usd(st.unlock.cash)}">Odemkni</span>` : ""}</li>`; }).join("")}</ol></div>`;  // no "Proc" (Petr 2026-10-30)
+      ${itemIcon(st.icon)}<span class="st-n">${esc(st.item)}${st.kit ? ` <small>${st.qty}× ${st.kit === "min" ? "minimum" : "ideál"}</small>` : ""}</span><span class="st-u">${st.unlock ? `${unlockText(st.unlock)} · ${usd(st.unlock.cash)}` : "hned"}</span>
+      <span class="st-src" title="Síla zdroje · počet zdrojů">${st.source ? `${SRC[st.source]} · ${st.n}` : "velení"}</span>${i === mine ? `<span class="st-tag">${asWho ? "Má" : "Tvůj"}</span>` : can ? `<span class="st-tag can" title="Máš level, chybí odemknout za ${usd(st.unlock.cash)}">Odemkni</span>` : ""}</li>`; }).join("")}</ol></div>`;  // no "Proc" (Petr 2026-10-30)
 }
 function ladderSection(c) {
   if (!c.ladders || !c.ladders.length) return "";
-  const lv = trk && trk.levels || null;
+  const lv = trk && trk.levels || null, k = myKit(c);
   return `<section class="block lads-sec"><h2>Co máš a co máš mít</h2>
-    <p class="note">Co klan doporučuje, od startu po cíl (meta Season 2, rešerše 22. 10.; ceny a odemčení Season 3). ${asWho ? "<b>Má</b> = nejlepší, co má odemčené. <b>Odemkni</b> = level má, chybí koupit. <b>Další</b> = kam míří." : "<b>Tvůj</b> = nejlepší, co máš odemčené. <b>Odemkni</b> = level máš, chybí koupit. <b>Další</b> = kam míříš."}${lv || asWho ? "" : ` Propoj WARDOGS Tracker ve <a href="#/vybava">Výbavě</a> a uvidíš, co máš.`} Zdroj: A data nebo oficiální, B víc hráčů, C jeden zdroj; číslo = kolik zdrojů.</p>
-    <div class="lads">${c.ladders.map(lad => ladderBlock(lad.group === "Munice" ? municeFor(lad, (myKit(c).slots.slot1 || {}).st) : lad, lv) + (lad.slot === "slot1" ? doplnkyBlocks(lad) : "")).join("")}</div></section>`;
+    <p class="note">Co klan doporučuje, od startu po cíl (meta Season 2, rešerše 22. 10.; ceny a odemčení Season 3). ${asWho ? "<b>Má</b> = nejlepší, co má odemčené. <b>Odemkni</b> = level má, chybí koupit. <b>Další</b> = kam míří." : "<b>Tvůj</b> = nejlepší, co máš odemčené. <b>Odemkni</b> = level máš, chybí koupit. <b>Další</b> = kam míříš."}${lv || asWho ? "" : ` Propoj WARDOGS Tracker ve <a href="#/vybava">Výbavě</a> a uvidíš, co máš.`} Zdroj: A data nebo oficiální, B víc hráčů, C jeden zdroj; číslo = kolik zdrojů; velení = nastavil Velitel ve Správě rolí.</p>
+    <div class="lads">${c.ladders.map(lad => ladderBlock(roundsFor(lad, k.at), lv, k.kit) + (lad.slot === "slot1" ? doplnkyBlocks(lad) : "")).join("")}</div></section>`;
 }
 // hub/specs/vybava-doplnky (Petr 2026-10-27): attachments of the weapons in the role's weapon ladder, main first, then
 // substitutes; mine = the first of that order I have unlocked
@@ -2534,7 +2544,7 @@ function viewCoverage(season, members, all) {
   return `${head}
     <p class="note">Členů s daty: <b>${users.length}</b>. Kdo nemá propojený ${TRK_LINK}, v počtech chybí (propojení je ve <a href="#/vybava">Výbavě</a>).</p>
     <section class="block"><h2>Role</h2><table class="data cov"><thead><tr><th>Role</th><th class="num">Mají <small>z ${users.length}</small></th></tr></thead><tbody>
-    ${mainSquads().map(q => roles(q).map(c => { const top = keyLadder(c).steps.at(-1);
+    ${mainSquads().map(q => roles(q).filter(keyLadder).map(c => { const top = keyLadder(c).steps.at(-1);
       return `<tr><td><a href="${classHref(q, c)}">${esc(c.name)}</a></td><td class="num"><b>${top.unlock ? users.filter(h => h.has(top.item)).length : users.length}</b></td></tr>`; }).join("")).join("")}
     </tbody></table></section>
     <section class="block"><h2>Členové</h2><input type="search" class="msearch" placeholder="Hledat člena" aria-label="Hledat člena">
@@ -2598,7 +2608,7 @@ function unlockSection(m, season, have) {
   const own = state.me && state.me.user_id === m.user_id;
   if (!have.size) return `<section class="block"><h2>Odemčeno · ${esc(season.name)}</h2><p class="note">Zatím žádná data z WARDOGS Trackeru.${own ? ' Propoj ho ve <a href="#/vybava">Výbavě</a>.' : ""}</p></section>`;
   // the best step of each sub-class's key ladder this player unlocked (vybava-zebricky v2: everyone can play every class)
-  const rows = mainSquads().flatMap(q => roles(q).map(c => { const lad = keyLadder(c), i = lad.steps.map(st => !st.unlock || have.has(st.item)).lastIndexOf(true);
+  const rows = mainSquads().flatMap(q => roles(q).filter(keyLadder).map(c => { const lad = keyLadder(c), i = lad.steps.map(st => !st.unlock || have.has(st.item)).lastIndexOf(true);
     return { q, c, st: lad.steps[i], top: i === lad.steps.length - 1 }; })).filter(x => x.st);
   return `<section class="block"><h2>Odemčeno · ${esc(season.name)}</h2>
     <p class="lede">Odemčené předměty z klanového seznamu: <b>${have.size}</b> · u ${rows.filter(x => x.top).length} z ${mainSquads().reduce((a, q) => a + roles(q).length, 0)} sub-class má cíl hlavního žebříčku</p>
@@ -3947,13 +3957,15 @@ async function loadRoles() {
 function applyRoles() {
   const live = (state.roles || []).filter(x => !x.deleted_at);
   if (live.length && D.items && D.squads) {  // an empty table (before tools/seed_roles.py) keeps the built content
-    const by = {};
+    const by = {}, known = Object.fromEntries(Object.values(ROLE_BASE.classes).flatMap(c => (c.ladders || []).flatMap(l =>
+      l.steps.map(st => [st.item, { group: l.group, why: st.why, source: st.source, n: st.n }]))));
     for (const x of live) {
       let c;
       try { c = KIN_ROLES.enrichRole(x.id, x.grp, x.data, D.items); } catch (e) { console.error(x.id, e); c = ROLE_BASE.classes[x.id]; if (!c) continue; }
       const like = ROLE_BASE.classes[x.data.ladders_like || x.id];
-      c.ladders = like ? like.ladders : [];
-      const mags = x.data.mags || (ROLE_BASE.classes[x.id] || {}).mags;
+      c.ladders = KIN_ROLES.roleLadders(c, like, D.items, known);
+      // a changed backpack names its own magazines: no default ones on top
+      const mags = x.data.mags || (KIN_ROLES.sameGear(c, like, "storage") ? (ROLE_BASE.classes[x.id] || {}).mags : { qty: 0 });
       if (mags) c.mags = mags;
       (by[x.grp] = by[x.grp] || []).push(c);
     }
@@ -3971,7 +3983,7 @@ async function loadRoleHist(id) {
   const ids = [...new Set(data.map(x => x.by).filter(Boolean))];
   const ms = ids.length ? await sb.from("members").select("user_id, name").in("user_id", ids) : { data: [] };
   const name = Object.fromEntries((ms.data || []).map(m => [m.user_id, m.name]));
-  state.roleHist = { id, rows: data.map(x => ({ ...x, kdo: name[x.by] || (x.by ? "?" : "počáteční stav") })) };
+  state.roleHist = { id, rows: data.map(x => ({ ...x, kdo: name[x.by] || (x.by ? "?" : x.action === "create" ? "počáteční stav" : "KIN Command") })) };
   rerenderRoles();
 }
 const rerenderRoles = () => { if (/^#\/sprava-roli/.test(location.hash)) { const y = scrollY; render(); scrollTo(0, y); } };
